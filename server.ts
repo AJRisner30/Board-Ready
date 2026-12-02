@@ -29,6 +29,42 @@ async function startServer() {
 
   app.use(express.json({ limit: '15mb' }));
 
+  // Android Trusted Web Activity (TWA) / PWABuilder Digital Asset Links state
+  let androidAssetLinks = [
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'com.boardready.army',
+        sha256_cert_fingerprints: [
+          'FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C',
+        ],
+      },
+    },
+  ];
+
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    return res.json(androidAssetLinks);
+  });
+
+  app.post('/api/pwa/assetlinks', (req, res) => {
+    const { packageName, sha256Fingerprint } = req.body || {};
+    if (packageName && sha256Fingerprint) {
+      androidAssetLinks = [
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: String(packageName).trim(),
+            sha256_cert_fingerprints: [String(sha256Fingerprint).trim()],
+          },
+        },
+      ];
+    }
+    return res.json({ ok: true, assetLinks: androidAssetLinks });
+  });
+
   // 1. Extract High-Yield Board Flashcards, MCQs, and Leadership Scenarios from Uploaded Regulation Text
   app.post('/api/ai/extract-regulation', async (req, res) => {
     try {
