@@ -1,0 +1,6 @@
+{
+  "name": "BOARD READY — Army Board Study Guide",
+  "description": "AI-powered U.S. Army Promotion and Soldier/NCO of the Month Board study platform that extracts high-probability flashcards, practice exams, and mock board simulations from uploaded Army regulations.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
