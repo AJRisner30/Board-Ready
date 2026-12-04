@@ -15,6 +15,7 @@ import {
   BoardTrack,
   OralEvaluationResult,
 } from '../types';
+import { postJson } from '../utils/apiClient';
 
 interface MockBoardViewProps {
   flashcards: BoardFlashcard[];
@@ -146,16 +147,11 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
         setIsTranscribing(true);
         try {
           const base64Audio = await blobToBase64(recordedBlob);
-          const res = await fetch('/api/ai/transcribe-audio', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              audioBase64: base64Audio,
-              mimeType: recordedBlob.type || 'audio/webm',
-            }),
+          const data = await postJson<{ transcript?: string }>('/api/ai/transcribe-audio', {
+            audioBase64: base64Audio,
+            mimeType: recordedBlob.type || 'audio/webm',
           });
-          const data = await res.json();
-          if (res.ok && data?.transcript) {
+          if (data?.transcript) {
             const combined = [baseTranscriptRef.current.trim(), data.transcript.trim()]
               .filter(Boolean)
               .join(' ');
@@ -325,23 +321,14 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
     setErrorMsg(null);
 
     try {
-      const response = await fetch('/api/ai/evaluate-oral', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          question: activeQuestion.question,
-          expectedAnswer: activeQuestion.spokenAnswer,
-          citation: activeQuestion.citation,
-          panelRole,
-          userResponse: finalResponseText,
-          boardTrack: activeTrack,
-        }),
+      const data = await postJson<OralEvaluationResult>('/api/ai/evaluate-oral', {
+        question: activeQuestion.question,
+        expectedAnswer: activeQuestion.spokenAnswer,
+        citation: activeQuestion.citation,
+        panelRole,
+        userResponse: finalResponseText,
+        boardTrack: activeTrack,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to evaluate oral response.');
-      }
 
       setEvaluation(data);
     } catch (err: any) {

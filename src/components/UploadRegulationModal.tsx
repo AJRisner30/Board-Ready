@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Upload, X, AlertCircle, CheckCircle2, Check } from 'lucide-react';
 import { BoardTrack, RegulationDoc, BoardFlashcard, ExamQuestion } from '../types';
 import { parseUploadedFile } from '../utils/fileParser';
+import { postJson } from '../utils/apiClient';
 
 interface UploadRegulationModalProps {
   isOpen: boolean;
@@ -152,16 +153,7 @@ export const UploadRegulationModal: React.FC<UploadRegulationModalProps> = ({
     setIsScanningMoi(true);
 
     try {
-      const res = await fetch('/api/ai/scan-moi', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ moiText }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Failed to scan MOI document.');
-      }
+      const data = await postJson<any>('/api/ai/scan-moi', { moiText });
 
       setDetectedBoardName(data.boardName || targetBoardSpecific);
       setSpecialInstructions(
@@ -217,23 +209,14 @@ export const UploadRegulationModal: React.FC<UploadRegulationModalProps> = ({
     try {
       const results = await Promise.all(
         selectedList.map(async (regItem, idx) => {
-          const response = await fetch('/api/ai/pull-moi-regulation', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              code: regItem.code,
-              title: regItem.title,
-              category: regItem.category,
-              moiTopics: regItem.moiTopics,
-              boardTrack,
-              boardName: `${targetBoardSpecific} (${detectedBoardName || 'Unit MOI'})`,
-            }),
+          const data = await postJson<any>('/api/ai/pull-moi-regulation', {
+            code: regItem.code,
+            title: regItem.title,
+            category: regItem.category,
+            moiTopics: regItem.moiTopics,
+            boardTrack,
+            boardName: `${targetBoardSpecific} (${detectedBoardName || 'Unit MOI'})`,
           });
-
-          const data = await response.json();
-          if (!response.ok) {
-            throw new Error(data?.error || `Failed pulling ${regItem.code}`);
-          }
 
           const regId = `reg-moi-${Date.now()}-${idx}`;
           const newReg: RegulationDoc = {
@@ -371,24 +354,15 @@ export const UploadRegulationModal: React.FC<UploadRegulationModalProps> = ({
       const finalCode = regCode.trim() || 'AR / MOI';
       const finalTitle = title.trim() || 'Uploaded Army Regulation Excerpt';
 
-      const response = await fetch('/api/ai/extract-regulation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          regCode: finalCode,
-          title: finalTitle,
-          category,
-          boardTrack,
-          contentText,
-          cardCount,
-          examCount,
-        }),
+      const data = await postJson<any>('/api/ai/extract-regulation', {
+        regCode: finalCode,
+        title: finalTitle,
+        category,
+        boardTrack,
+        contentText,
+        cardCount,
+        examCount,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Extraction failed.');
-      }
 
       const regId = `reg-custom-${Date.now()}`;
       const newReg: RegulationDoc = {

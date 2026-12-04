@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookOpen, Upload, ArrowRight, Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { RegulationDoc, BoardFlashcard, ExamQuestion, BoardTrack } from '../types';
+import { postJson } from '../utils/apiClient';
 
 interface RegulationLibraryViewProps {
   regulations: RegulationDoc[];
@@ -57,10 +58,9 @@ export const RegulationLibraryView: React.FC<RegulationLibraryViewProps> = ({
     setGenSuccess(null);
 
     try {
-      const response = await fetch('/api/ai/extract-regulation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const data = await postJson<{ flashcards?: any[]; examQuestions?: any[] }>(
+        '/api/ai/extract-regulation',
+        {
           regCode: reg.code,
           title: reg.title,
           category: reg.category,
@@ -68,13 +68,8 @@ export const RegulationLibraryView: React.FC<RegulationLibraryViewProps> = ({
           contentText: reg.contentExcerpt,
           cardCount: 8,
           examCount: 6,
-        }),
-      });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to extract additional questions.');
-      }
+        }
+      );
 
       const newCards: BoardFlashcard[] = (data.flashcards || []).map((fc: any, idx: number) => ({
         id: `fc-more-${Date.now()}-${idx}`,

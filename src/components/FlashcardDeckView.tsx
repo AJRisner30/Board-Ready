@@ -14,6 +14,7 @@ import {
   MasteryStatus,
   BoardTrack,
 } from '../types';
+import { postJson } from '../utils/apiClient';
 
 interface FlashcardDeckViewProps {
   flashcards: BoardFlashcard[];
@@ -130,24 +131,15 @@ export const FlashcardDeckView: React.FC<FlashcardDeckViewProps> = ({
     setGenError(null);
 
     try {
-      const response = await fetch('/api/ai/extract-regulation', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          regCode: targetReg.code,
-          title: targetReg.title,
-          category: targetReg.category,
-          boardTrack: activeTrack,
-          contentText: targetReg.contentExcerpt,
-          cardCount: 8,
-          examCount: 4,
-        }),
+      const data = await postJson<{ flashcards?: any[] }>('/api/ai/extract-regulation', {
+        regCode: targetReg.code,
+        title: targetReg.title,
+        category: targetReg.category,
+        boardTrack: activeTrack,
+        contentText: targetReg.contentExcerpt,
+        cardCount: 8,
+        examCount: 4,
       });
-
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to generate AI flashcards.');
-      }
 
       const newCards: BoardFlashcard[] = (data.flashcards || []).map(
         (fc: any, idx: number) => ({
