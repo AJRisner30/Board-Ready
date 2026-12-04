@@ -61,9 +61,110 @@ export const PracticeExamView: React.FC<PracticeExamViewProps> = ({
     setIsSubmitted(false);
   }, [selectedRegFilter, activeTrack]);
 
+  const gradeScenarioLocally = (
+    q: ExamQuestion,
+    userAnswer: string
+  ): ScenarioGradeResult => {
+    const trimmed = (userAnswer || '').trim();
+    if (!trimmed) {
+      return {
+        score: 0,
+        isGo: false,
+        feedback: `NO-GO (0/100): No written response submitted for ${q.citation}. Review the official doctrinal standard below.`,
+        strengths: [],
+        improvements: [
+          `Provide a complete NCO action plan grounded in ${q.citation}.`,
+          'Address the board panel ("Sergeant Major, ...") and specify counseling and chain-of-command steps.',
+        ],
+      };
+    }
+
+    const lowerUser = trimmed.toLowerCase();
+    const lowerModel = (q.modelAnswer || '').toLowerCase();
+    const stopWords = new Set([
+      'the', 'and', 'for', 'that', 'this', 'with', 'from', 'your', 'are', 'was',
+      'were', 'will', 'would', 'should', 'could', 'into', 'upon', 'have', 'has',
+      'had', 'not', 'but', 'what', 'when', 'where', 'which', 'who', 'whom', 'must',
+      'their', 'they', 'them', 'then', 'than', 'also', 'immediately', 'ensure',
+    ]);
+
+    const modelKeywords = Array.from(
+      new Set(
+        lowerModel
+          .replace(/[^a-z0-9\s-]/g, ' ')
+          .split(/\s+/)
+          .filter((w) => w.length >= 4 && !stopWords.has(w))
+      )
+    );
+    const matched = modelKeywords.filter((kw) => lowerUser.includes(kw));
+    const ratio =
+      modelKeywords.length > 0
+        ? matched.length / Math.min(modelKeywords.length, 10)
+        : 0.7;
+
+    const hasSalutation = /sergeant major|first sergeant|csm|1sg|board/i.test(trimmed);
+    const hasCitation =
+      /ar\s*\d|adp\s*\d|fm\s*\d|tc\s*\d|da\s*pam|para|regulation|doctrine/i.test(trimmed) ||
+      lowerUser.includes(q.regCode.toLowerCase());
+    const words = trimmed.split(/\s+/).filter(Boolean).length;
+
+    const score = Math.max(
+      25,
+      Math.min(
+        98,
+        Math.round(
+          Math.min(1, ratio) * 65 +
+            (hasSalutation ? 10 : 0) +
+            (hasCitation ? 10 : 5) +
+            (words >= 12 ? 15 : Math.min(12, words))
+        )
+      )
+    );
+    const isGo = score >= 75;
+
+    const strengths: string[] = [];
+    const improvements: string[] = [];
+
+    if (hasSalutation) {
+      strengths.push('Proper military address to the board panel.');
+    } else {
+      improvements.push('Begin your response by addressing the board ("Sergeant Major, ...").');
+    }
+    if (hasCitation) {
+      strengths.push(`Cited governing doctrine (${q.citation}).`);
+    } else {
+      improvements.push(`Explicitly cite ${q.citation} in your response.`);
+    }
+    if (ratio >= 0.45) {
+      strengths.push('Included core doctrinal NCO corrective action steps.');
+    } else {
+      improvements.push(
+        `Include key doctrinal elements from ${q.citation}: ${modelKeywords
+          .slice(0, 5)
+          .join(', ')}.`
+      );
+    }
+
+    return {
+      score,
+      isGo,
+      feedback: isGo
+        ? `BOARD GO (${score}/100): Doctrinally sound NCO response aligned with ${q.citation}.`
+        : `NO-GO (${score}/100): Response needs stronger doctrinal specificity under ${q.citation}. Compare your answer with the official standard below.`,
+      strengths: strengths.length > 0 ? strengths : ['Submitted situational leadership response.'],
+      improvements:
+        improvements.length > 0
+          ? improvements
+          : [`Reference the exact paragraph from ${q.citation} for maximum board points.`],
+    };
+  };
+
   const handleGradeSingleScenario = async (q: ExamQuestion) => {
     const answerText = scenarioInputs[q.id]?.trim();
-    if (!answerText) return;
+    if (!answerText) {
+      setErrorMsg('Please type your written scenario response in the box before clicking Grade.');
+      return;
+    }
 
     setGradingScenarioId(q.id);
     setErrorMsg(null);
@@ -81,16 +182,24 @@ export const PracticeExamView: React.FC<PracticeExamViewProps> = ({
       });
 
       const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data?.error || 'Failed to grade scenario response.');
+      if (!response.ok || typeof data?.score !== 'number') {
+        const localGrade = gradeScenarioLocally(q, answerText);
+        setScenarioGrades((prev) => ({
+          ...prev,
+          [q.id]: localGrade,
+        }));
+      } else {
+        setScenarioGrades((prev) => ({
+          ...prev,
+          [q.id]: data,
+        }));
       }
-
+    } catch {
+      const localGrade = gradeScenarioLocally(q, answerText);
       setScenarioGrades((prev) => ({
         ...prev,
-        [q.id]: data,
+        [q.id]: localGrade,
       }));
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Error grading scenario.');
     } finally {
       setGradingScenarioId(null);
     }
@@ -99,20 +208,23 @@ export const PracticeExamView: React.FC<PracticeExamViewProps> = ({
   const handleSubmitExam = async () => {
     setErrorMsg(null);
 
-    // Grade any ungraded scenarios that have text entered
-    const ungradedScenarios = activeQuestions.filter(
-      (q) =>
-        q.type === 'scenario' &&
-        scenarioInputs[q.id]?.trim() &&
-        !scenarioGrades[q.id]
-    );
+    // Grade ALL scenario questions on exam submission (both answered and unanswered)
+    const allScenarios = activeQuestions.filter((q) => q.type === 'scenario');
+    const updatedScenarioGrades: Record<string, ScenarioGradeResult> = {
+      ...scenarioGrades,
+    };
 
-    const updatedScenarioGrades = { ...scenarioGrades };
+    const scenariosToGrade = allScenarios.filter((q) => !updatedScenarioGrades[q.id]);
 
-    if (ungradedScenarios.length > 0) {
-      setGradingScenarioId(ungradedScenarios[0].id);
+    if (scenariosToGrade.length > 0) {
+      setGradingScenarioId(scenariosToGrade[0].id);
       await Promise.all(
-        ungradedScenarios.map(async (scen) => {
+        scenariosToGrade.map(async (scen) => {
+          const text = (scenarioInputs[scen.id] || '').trim();
+          if (!text) {
+            updatedScenarioGrades[scen.id] = gradeScenarioLocally(scen, '');
+            return;
+          }
           try {
             const res = await fetch('/api/ai/grade-scenario', {
               method: 'POST',
@@ -121,15 +233,19 @@ export const PracticeExamView: React.FC<PracticeExamViewProps> = ({
                 question: scen.question,
                 citation: scen.citation,
                 modelAnswer: scen.modelAnswer,
-                userAnswer: scenarioInputs[scen.id],
+                userAnswer: text,
               }),
             });
             if (res.ok) {
               const gradeData = await res.json();
-              updatedScenarioGrades[scen.id] = gradeData;
+              if (typeof gradeData?.score === 'number') {
+                updatedScenarioGrades[scen.id] = gradeData;
+                return;
+              }
             }
+            updatedScenarioGrades[scen.id] = gradeScenarioLocally(scen, text);
           } catch {
-            // continue
+            updatedScenarioGrades[scen.id] = gradeScenarioLocally(scen, text);
           }
         })
       );
@@ -477,7 +593,19 @@ export const PracticeExamView: React.FC<PracticeExamViewProps> = ({
                         <p className="text-[#F1F5F2] leading-relaxed">
                           {scenarioGrade.feedback}
                         </p>
-                        {scenarioGrade.improvements.length > 0 && (
+                        {scenarioGrade.strengths && scenarioGrade.strengths.length > 0 && (
+                          <div className="pt-2 border-t border-[#26312A]">
+                            <p className="font-mono text-[#86EFAC] mb-1">
+                              DOCTRINAL STRENGTHS:
+                            </p>
+                            <ul className="list-disc list-inside text-[#94A398] space-y-1">
+                              {scenarioGrade.strengths.map((str, idx) => (
+                                <li key={idx}>{str}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {scenarioGrade.improvements && scenarioGrade.improvements.length > 0 && (
                           <div className="pt-2 border-t border-[#26312A]">
                             <p className="font-mono text-[#D97706] mb-1">
                               DOCTRINAL POINTS TO STRENGTHEN:

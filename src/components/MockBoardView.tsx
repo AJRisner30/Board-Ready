@@ -36,6 +36,7 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
   const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [userTranscript, setUserTranscript] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<OralEvaluationResult | null>(
     null
@@ -43,6 +44,32 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const speechProducedTextRef = useRef<boolean>(false);
+  const baseTranscriptRef = useRef<string>('');
+  const latestTranscriptRef = useRef<string>('');
+
+  useEffect(() => {
+    latestTranscriptRef.current = userTranscript;
+  }, [userTranscript]);
+
+  // Cleanup mic stream on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
 
   const pool = flashcards.filter((c) => {
     const matchesReg =
@@ -69,60 +96,180 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
     return () => clearInterval(timer);
   }, [isTimerRunning, timeLeft]);
 
-  const stopSpeechRecognition = () => {
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+
+  const stopSpeechRecognition = async (): Promise<string> => {
+    setIsListening(false);
+
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
       } catch {
         // ignore
       }
+      recognitionRef.current = null;
     }
-    setIsListening(false);
+
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      const recordedBlob = await new Promise<Blob | null>((resolve) => {
+        recorder.onstop = () => {
+          const mimeType = recorder.mimeType || 'audio/webm';
+          const blob =
+            audioChunksRef.current.length > 0
+              ? new Blob(audioChunksRef.current, { type: mimeType })
+              : null;
+          resolve(blob);
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve(null);
+        }
+      });
+
+      mediaRecorderRef.current = null;
+
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+        mediaStreamRef.current = null;
+      }
+
+      // If browser Web Speech API didn't capture text (or is in an iframe/Firefox/Safari), transcribe the recorded audio via Gemini
+      if (recordedBlob && recordedBlob.size > 300 && !speechProducedTextRef.current) {
+        setIsTranscribing(true);
+        try {
+          const base64Audio = await blobToBase64(recordedBlob);
+          const res = await fetch('/api/ai/transcribe-audio', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              audioBase64: base64Audio,
+              mimeType: recordedBlob.type || 'audio/webm',
+            }),
+          });
+          const data = await res.json();
+          if (res.ok && data?.transcript) {
+            const combined = [baseTranscriptRef.current.trim(), data.transcript.trim()]
+              .filter(Boolean)
+              .join(' ');
+            setUserTranscript(combined);
+            latestTranscriptRef.current = combined;
+            setIsTranscribing(false);
+            return combined;
+          }
+        } catch (err: any) {
+          setErrorMsg(
+            err?.message || 'Could not transcribe audio. You can also type or edit your answer below.'
+          );
+        } finally {
+          setIsTranscribing(false);
+        }
+      }
+    } else if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+
+    return latestTranscriptRef.current;
   };
 
-  const toggleSpeechRecognition = () => {
+  const toggleSpeechRecognition = async () => {
     if (isListening) {
-      stopSpeechRecognition();
-      return;
-    }
-
-    const SpeechRecognition =
-      (window as any).SpeechRecognition ||
-      (window as any).webkitSpeechRecognition;
-
-    if (!SpeechRecognition) {
-      setErrorMsg(
-        'Voice dictation is not supported in this browser environment. Please type your oral response directly into the box below.'
-      );
+      await stopSpeechRecognition();
       return;
     }
 
     setErrorMsg(null);
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'en-US';
-    recognition.interimResults = true;
-    recognition.continuous = true;
+    speechProducedTextRef.current = false;
+    baseTranscriptRef.current = userTranscript;
+    audioChunksRef.current = [];
 
-    recognition.onresult = (event: any) => {
-      let transcriptText = '';
-      for (let i = 0; i < event.results.length; i++) {
-        transcriptText += event.results[i][0].transcript + ' ';
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setErrorMsg(
+        'Microphone access is not available in this browser context. Please type your response below.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+
+      const mimeType =
+        typeof MediaRecorder !== 'undefined' &&
+        MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : typeof MediaRecorder !== 'undefined' &&
+            MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsListening(true);
+      setIsTimerRunning(true);
+
+      // Also start browser SpeechRecognition in parallel for live interim preview when supported
+      const SpeechRecognition =
+        (window as any).SpeechRecognition ||
+        (window as any).webkitSpeechRecognition;
+
+      if (SpeechRecognition) {
+        try {
+          const recognition = new SpeechRecognition();
+          recognition.lang = 'en-US';
+          recognition.interimResults = true;
+          recognition.continuous = true;
+
+          recognition.onresult = (event: any) => {
+            let liveSpeech = '';
+            for (let i = 0; i < event.results.length; i++) {
+              liveSpeech += event.results[i][0].transcript + ' ';
+            }
+            const cleanLive = liveSpeech.trim();
+            if (cleanLive) {
+              speechProducedTextRef.current = true;
+              const combined = [baseTranscriptRef.current.trim(), cleanLive]
+                .filter(Boolean)
+                .join(' ');
+              setUserTranscript(combined);
+              latestTranscriptRef.current = combined;
+            }
+          };
+
+          recognition.onerror = () => {
+            // Keep MediaRecorder active even if Web Speech API fails inside iframe
+          };
+
+          recognitionRef.current = recognition;
+          recognition.start();
+        } catch {
+          // MediaRecorder handles transcription on stop
+        }
       }
-      setUserTranscript(transcriptText.trim());
-    };
-
-    recognition.onerror = () => {
+    } catch (err: any) {
       setIsListening(false);
-    };
-
-    recognition.onend = () => {
-      setIsListening(false);
-    };
-
-    recognitionRef.current = recognition;
-    recognition.start();
-    setIsListening(true);
-    setIsTimerRunning(true);
+      setErrorMsg(
+        'Microphone permission was denied or blocked. Allow microphone access in your browser bar or type your response below.'
+      );
+    }
   };
 
   const handleSpeakPrompt = () => {
@@ -136,10 +283,11 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
     setIsTimerRunning(true);
   };
 
-  const handleNextQuestion = () => {
-    stopSpeechRecognition();
+  const handleNextQuestion = async () => {
+    await stopSpeechRecognition();
     setEvaluation(null);
     setUserTranscript('');
+    latestTranscriptRef.current = '';
     setTimeLeft(60);
     setIsTimerRunning(true);
     setErrorMsg(null);
@@ -152,19 +300,26 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
         ? `Sergeant Major, according to ${activeQuestion?.regCode || 'Army regulations'}, `
         : `First Sergeant, according to ${activeQuestion?.regCode || 'Army regulations'}, `;
     if (!userTranscript.startsWith(prefix)) {
-      setUserTranscript(prefix + userTranscript);
+      const updated = prefix + userTranscript;
+      setUserTranscript(updated);
+      latestTranscriptRef.current = updated;
     }
     setIsTimerRunning(true);
   };
 
   const handleSubmitForEvaluation = async () => {
     if (!activeQuestion) return;
-    if (!userTranscript.trim()) {
+
+    let finalResponseText = userTranscript;
+    if (isListening) {
+      finalResponseText = await stopSpeechRecognition();
+    }
+
+    if (!finalResponseText.trim()) {
       setErrorMsg('Please enter or dictate your spoken response before requesting CSM evaluation.');
       return;
     }
 
-    stopSpeechRecognition();
     setIsTimerRunning(false);
     setIsEvaluating(true);
     setErrorMsg(null);
@@ -178,7 +333,7 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
           expectedAnswer: activeQuestion.spokenAnswer,
           citation: activeQuestion.citation,
           panelRole,
-          userResponse: userTranscript,
+          userResponse: finalResponseText,
           boardTrack: activeTrack,
         }),
       });
@@ -356,21 +511,29 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
                 <button
                   type="button"
                   onClick={toggleSpeechRecognition}
+                  disabled={isTranscribing}
                   className={`flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xs border transition-colors whitespace-nowrap ${
                     isListening
-                      ? 'bg-[#DC2626] border-[#DC2626] text-white'
+                      ? 'bg-[#DC2626] border-[#DC2626] text-white animate-pulse'
+                      : isTranscribing
+                      ? 'bg-[#D97706] border-[#D97706] text-[#0B0F0C]'
                       : 'bg-[#18201B] border-[#38473D] text-[#F1F5F2] hover:bg-[#222D26]'
                   }`}
                 >
                   {isListening ? (
                     <>
                       <MicOff className="w-3.5 h-3.5 shrink-0" />
-                      <span>Stop Mic</span>
+                      <span>Stop & Transcribe</span>
+                    </>
+                  ) : isTranscribing ? (
+                    <>
+                      <Mic className="w-3.5 h-3.5 shrink-0" />
+                      <span>Transcribing...</span>
                     </>
                   ) : (
                     <>
                       <Mic className="w-3.5 h-3.5 text-[#D4AF37] shrink-0" />
-                      <span>Dictate</span>
+                      <span>Dictate Answer</span>
                     </>
                   )}
                 </button>
@@ -386,13 +549,19 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
                   setIsTimerRunning(true);
                 }
               }}
-              placeholder={`Example: "${
-                panelRole === 'Command Sergeant Major'
-                  ? 'Sergeant Major'
-                  : 'First Sergeant'
-              }, according to ${
-                activeQuestion?.citation || 'Army doctrine'
-              }, ..."`}
+              placeholder={
+                isListening
+                  ? 'Listening... Speak your board response now, then click "Stop & Transcribe" or "Submit Response to Board Panel".'
+                  : isTranscribing
+                  ? 'Transcribing your recorded spoken response...'
+                  : `Example: "${
+                      panelRole === 'Command Sergeant Major'
+                        ? 'Sergeant Major'
+                        : 'First Sergeant'
+                    }, according to ${
+                      activeQuestion?.citation || 'Army doctrine'
+                    }, ..."`
+              }
               className="w-full p-4 text-sm bg-[#0B0F0C] border border-[#26312A] rounded-md text-[#F1F5F2] focus:outline-none focus:border-[#D4AF37] leading-relaxed"
             />
 
@@ -410,12 +579,20 @@ export const MockBoardView: React.FC<MockBoardViewProps> = ({
               <button
                 type="button"
                 onClick={handleSubmitForEvaluation}
-                disabled={isEvaluating || !userTranscript.trim()}
+                disabled={
+                  isEvaluating ||
+                  isTranscribing ||
+                  (!userTranscript.trim() && !isListening)
+                }
                 className="w-full sm:w-auto flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-[#0B0F0C] bg-[#D4AF37] hover:bg-[#E5C148] disabled:opacity-50 rounded-md transition-colors whitespace-nowrap"
               >
                 <span>
-                  {isEvaluating
+                  {isTranscribing
+                    ? 'Transcribing Audio...'
+                    : isEvaluating
                     ? `${panelRole} Grading Response...`
+                    : isListening
+                    ? 'Stop Mic & Submit Response to Board Panel'
                     : 'Submit Response to Board Panel'}
                 </span>
               </button>

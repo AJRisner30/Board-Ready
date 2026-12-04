@@ -25,11 +25,6 @@ import { PracticeExamView } from './components/PracticeExamView';
 import { MockBoardView } from './components/MockBoardView';
 import { CreedsDrillView } from './components/CreedsDrillView';
 import { UploadRegulationModal } from './components/UploadRegulationModal';
-import {
-  PWAInstallButton,
-  AndroidPWABuilderModal,
-  OfflineIndicator,
-} from './components/PWAInstallButton';
 
 const STORAGE_KEYS = {
   REGS: 'board_ready_regulations_v1',
@@ -39,23 +34,10 @@ const STORAGE_KEYS = {
 };
 
 export default function App() {
-  const [activeView, setActiveView] = useState<ViewMode>(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const viewParam = params.get('view') as ViewMode | null;
-      if (
-        viewParam &&
-        ['library', 'flashcards', 'exam', 'mock-board', 'creeds'].includes(viewParam)
-      ) {
-        return viewParam;
-      }
-    }
-    return 'library';
-  });
+  const [activeView, setActiveView] = useState<ViewMode>('library');
   const [activeTrack, setActiveTrack] = useState<BoardTrack>('both');
   const [selectedRegFilter, setSelectedRegFilter] = useState<string>('all');
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
-  const [isAndroidModalOpen, setIsAndroidModalOpen] = useState(false);
 
   const [regulations, setRegulations] = useState<RegulationDoc[]>(() => {
     try {
@@ -220,9 +202,8 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: PWA / Android Install & Primary Upload Action */}
-        <div className="order-2 md:order-3 flex items-center gap-2 shrink-0">
-          <PWAInstallButton onOpenAndroidModal={() => setIsAndroidModalOpen(true)} />
+        {/* Zone 3: 1 primary action button */}
+        <div className="order-2 md:order-3 flex items-center shrink-0">
           <button
             type="button"
             onClick={() => setIsUploadModalOpen(true)}
@@ -303,14 +284,7 @@ export default function App() {
           <span>
             BOARD READY · U.S. Army Promotion & Soldier of the Month Doctrinal Study System
           </span>
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            <button
-              type="button"
-              onClick={() => setIsAndroidModalOpen(true)}
-              className="text-[#D4AF37] hover:underline transition-colors"
-            >
-              Android APK / PWABuilder Packaging
-            </button>
+          <div className="flex items-center gap-4">
             <button
               type="button"
               onClick={() => {
@@ -331,15 +305,6 @@ export default function App() {
           </div>
         </div>
       </footer>
-
-      {/* Offline Banner */}
-      <OfflineIndicator />
-
-      {/* Android APK / PWABuilder Modal */}
-      <AndroidPWABuilderModal
-        isOpen={isAndroidModalOpen}
-        onClose={() => setIsAndroidModalOpen(false)}
-      />
 
       {/* Upload & MOI Extraction Modal */}
       <UploadRegulationModal
